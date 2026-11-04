@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Розклад КНУ</string>
+    <string name="widget_small_description">Поточна та наступна пара (малий віджет)</string>
+    <string name="widget_large_description">Поточна та наступна пара (великий віджет)</string>
+</resources>

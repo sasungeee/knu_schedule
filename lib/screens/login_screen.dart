@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/knu_api.dart';
 import '../services/storage.dart';
+import '../services/update_service.dart' show updateService;
 
 class LoginScreen extends StatefulWidget {
   final KnuApi api;
@@ -83,10 +84,75 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _checkUpdate() async {
+    late final ({String version, String tag, String apkUrl, String? sha256Url, String body})? info;
+    try {
+      info = await updateService.checkForUpdate();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не вдалося перевірити оновлення: $e')),
+      );
+      return;
+    }
+    if (!mounted) return;
+
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('У вас остання версія')),
+      );
+      return;
+    }
+
+    // Створюємо non-null локальну змінну: Dart не переносить promotion
+    // nullable-змінної через callback builder-а діалогу.
+    final updateInfo = info!;
+
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Доступна нова версія'),
+        content: Text(
+          'Версія ${updateInfo.version} вже доступна.\n\n'
+          '${updateInfo.body.trim().isEmpty ? "Оновлення містить виправлення та покращення." : updateInfo.body}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Пізніше'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Оновити'),
+          ),
+        ],
+      ),
+    );
+
+    if (go == true) {
+      await updateService.downloadAndInstall(
+        updateInfo.apkUrl,
+        updateInfo.version,
+        sha256Url: updateInfo.sha256Url,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'Перевірити оновлення',
+            onPressed: _loading ? null : _checkUpdate,
+            icon: const Icon(Icons.system_update_alt),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -218,7 +284,13 @@ class _LoginScreenState extends State<LoginScreen> {
                             )
                           : const Text('Увійти'),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 12),
+                    TextButton.icon(
+                      onPressed: _loading ? null : _checkUpdate,
+                      icon: const Icon(Icons.system_update_alt, size: 18),
+                      label: const Text('Перевірити оновлення'),
+                    ),
+                    const SizedBox(height: 12),
                     Text(
                       'Потрібен акаунт на asu.knu.edu.ua.\n'
                       'Реєстрація: asu.knu.edu.ua/registration',

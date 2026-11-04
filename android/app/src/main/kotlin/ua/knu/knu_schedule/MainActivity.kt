@@ -13,14 +13,42 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "ua.knu.knu_schedule/save_pdf"
+        private const val WIDGET_CHANNEL = "ua.knu.knu_schedule/widget"
+        const val ACTION_WIDGET_SETUP = "ua.knu.knu_schedule.ACTION_WIDGET_SETUP"
         private const val REQUEST_CODE_SAVE_PDF = 1001
     }
 
     private var pendingResult: MethodChannel.Result? = null
     private var pendingBytes: ByteArray? = null
+    private var pendingWidgetSetup = false
+    private var widgetChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        widgetChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            WIDGET_CHANNEL
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumeWidgetSetupRequest" -> {
+                        val currentIntent = intent
+                        val requested = pendingWidgetSetup ||
+                            currentIntent?.action == ACTION_WIDGET_SETUP
+                        pendingWidgetSetup = false
+                        if (currentIntent?.action == ACTION_WIDGET_SETUP) {
+                            setIntent(Intent(currentIntent).apply {
+                                action = Intent.ACTION_MAIN
+                                data = null
+                            })
+                        }
+                        result.success(requested)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -61,6 +89,16 @@ class MainActivity : FlutterActivity() {
                 pendingBytes = null
                 result.error("SAVE_DIALOG_ERROR", e.message, null)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+
+        if (intent.action == ACTION_WIDGET_SETUP) {
+            pendingWidgetSetup = true
+            widgetChannel?.invokeMethod("openWidgetSetup", null)
         }
     }
 

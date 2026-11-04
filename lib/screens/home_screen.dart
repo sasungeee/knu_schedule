@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../services/knu_api.dart';
 import '../services/storage.dart';
+import '../services/update_service.dart' show updateService;
+import '../services/widget_service.dart';
 import 'login_screen.dart';
 import 'picker_screen.dart';
 import 'schedule_screen.dart';
@@ -15,6 +18,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _widgetChannel = MethodChannel('ua.knu.knu_schedule/widget');
+
   final _storage = AppStorage();
   final _api = KnuApi();
   List<Group> _pinned = [];
@@ -22,11 +27,74 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = true;
   bool _authenticated = false;
   bool _checkingAuth = true;
+  bool _pendingWidgetSetup = false;
+  bool _openingWidgetSetup = false;
 
   @override
   void initState() {
     super.initState();
+    _widgetChannel.setMethodCallHandler(_handleWidgetChannelCall);
     _bootstrap();
+    _consumeWidgetSetupRequest();
+  }
+
+  Future<dynamic> _handleWidgetChannelCall(MethodCall call) async {
+    if (call.method == 'openWidgetSetup') {
+      try {
+        await _widgetChannel.invokeMethod<bool>('consumeWidgetSetupRequest');
+      } catch (_) {}
+      _pendingWidgetSetup = true;
+      await _tryOpenWidgetSetup();
+    }
+    return null;
+  }
+
+  Future<void> _consumeWidgetSetupRequest() async {
+    try {
+      final requested = await _widgetChannel.invokeMethod<bool>(
+            'consumeWidgetSetupRequest',
+          ) ??
+          false;
+      if (requested) {
+        _pendingWidgetSetup = true;
+        await _tryOpenWidgetSetup();
+      }
+    } catch (e) {
+      debugPrint('Could not read widget launch action: $e');
+    }
+  }
+
+  Future<void> _tryOpenWidgetSetup() async {
+    if (!_pendingWidgetSetup ||
+        !_authenticated ||
+        _loading ||
+        _openingWidgetSetup ||
+        !mounted) {
+      return;
+    }
+
+    _pendingWidgetSetup = false;
+    _openingWidgetSetup = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openWidgetSetupFlow();
+    });
+  }
+
+  Future<void> _openWidgetSetupFlow() async {
+    try {
+      if (mounted) await _configureWidget();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не вдалося налаштувати віджет: $e')),
+        );
+      }
+    } finally {
+      _openingWidgetSetup = false;
+      if (mounted && _pendingWidgetSetup) {
+        await _tryOpenWidgetSetup();
+      }
+    }
   }
 
   @override
@@ -52,6 +120,10 @@ class _HomeScreenState extends State<HomeScreen> {
           _checkingAuth = false;
         });
         await _reload();
+        // Тиха перевірка оновлень + оновлення віджета
+        _checkUpdate(silent: true);
+        WidgetService.updateWidgetData();
+        await _tryOpenWidgetSetup();
         return;
       } catch (_) {
         if (!mounted) return;
@@ -83,12 +155,15 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  void _onLoginSuccess() {
+  Future<void> _onLoginSuccess() async {
     setState(() {
       _authenticated = true;
       _loading = true;
     });
-    _reload();
+    await _reload();
+    _checkUpdate(silent: true);
+    WidgetService.updateWidgetData();
+    await _tryOpenWidgetSetup();
   }
 
   Future<void> _logout() async {
@@ -181,6 +256,141 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _configureWidget() async {
+    if (_pinned.isEmpty) {
+      await _pickGroupForWidget();
+      return;
+    }
+
+    final current = await WidgetService.getWidgetGroup();
+    if (!mounted) return;
+
+    final selected = await showModalBottomSheet<Group>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: Text(
+                  'Група для віджета',
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              ..._pinned.map((g) {
+                final isSelected = current?.id == g.id;
+                return ListTile(
+                  leading: Icon(
+                    isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+                    color: isSelected ? Theme.of(ctx).colorScheme.primary : null,
+                  ),
+                  title: Text(g.name),
+                  subtitle: Text('${g.facultyName} · ${g.course} курс'),
+                  onTap: () => Navigator.pop(ctx, g),
+                );
+              }),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (selected != null) {
+      await WidgetService.setWidgetGroup(selected);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Віджет: ${selected.name}')),
+      );
+    }
+  }
+
+  Future<void> _pickGroupForWidget() async {
+    try {
+      final selected = await Navigator.of(context).push<Group>(
+        MaterialPageRoute(builder: (_) => PickerScreen(api: _api)),
+      );
+      if (selected == null) return;
+
+      await _storage.pin(selected);
+      await _reload();
+      await WidgetService.setWidgetGroup(selected);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Віджет налаштовано: ${selected.name}')),
+      );
+    } on KnuAuthException {
+      if (!mounted) return;
+      setState(() => _authenticated = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Сесія закінчилась. Увійдіть знову.')),
+      );
+    }
+  }
+
+  Future<void> _checkUpdate({bool silent = false}) async {
+    late final ({String version, String tag, String apkUrl, String? sha256Url, String body})? info;
+    try {
+      info = await updateService.checkForUpdate();
+    } catch (e) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не вдалося перевірити оновлення: $e')),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    if (info == null) {
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('У вас остання версія')),
+        );
+      }
+      return;
+    }
+
+    // Створюємо non-null локальну змінну: Dart не переносить promotion
+    // nullable-змінної через callback builder-а діалогу.
+    final updateInfo = info!;
+
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Доступна нова версія'),
+        content: Text(
+          'Версія ${updateInfo.version} вже доступна.\n\n'
+          '${updateInfo.body.trim().isEmpty ? "Оновлення містить виправлення та покращення." : updateInfo.body}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Пізніше'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Оновити'),
+          ),
+        ],
+      ),
+    );
+
+    if (go == true) {
+      await updateService.downloadAndInstall(
+        updateInfo.apkUrl,
+        updateInfo.version,
+        sha256Url: updateInfo.sha256Url,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_checkingAuth) {
@@ -210,8 +420,18 @@ class _HomeScreenState extends State<HomeScreen> {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'logout') _logout();
+              if (v == 'widget') _configureWidget();
+              if (v == 'update') _checkUpdate();
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'widget',
+                child: Text('Група для віджета'),
+              ),
+              PopupMenuItem(
+                value: 'update',
+                child: Text('Перевірити оновлення'),
+              ),
               PopupMenuItem(
                 value: 'logout',
                 child: Text('Вийти з акаунту'),
