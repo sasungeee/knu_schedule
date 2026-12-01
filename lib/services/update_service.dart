@@ -3,45 +3,58 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:pub_semver/pub_semver.dart';
 
-/// Стан завантаження оновлення для смужки прогресу.
 class UpdateProgress {
-  final double progress; // 0.0–1.0, або -1 якщо розмір невідомий
+  const UpdateProgress(this.status, {this.progress, this.isError = false});
+  static const idle = UpdateProgress('');
+
   final String status;
-  final bool isActive;
+  final double? progress;
   final bool isError;
-  final String? errorMessage;
-
-  const UpdateProgress({
-    this.progress = 0,
-    this.status = '',
-    this.isActive = false,
-    this.isError = false,
-    this.errorMessage,
-  });
-
-  static const idle = UpdateProgress();
+  bool get isActive => status.isNotEmpty && !isError;
 }
 
-class UpdateCheckException implements Exception {
+class UpdateException implements Exception {
+  const UpdateException(this.message);
   final String message;
-  const UpdateCheckException(this.message);
 
   @override
   String toString() => message;
+}
+
+class AppUpdate {
+  const AppUpdate({
+    required this.version,
+    required this.url,
+    required this.notes,
+    required this.size,
+    this.digest,
+    this.checksumUrl,
+  });
+
+  final String version;
+  final Uri url;
+  final String notes;
+  final int? size;
+  final String? digest;
+  final Uri? checksumUrl;
 }
 
 final updateService = UpdateService();
 
 class UpdateService {
   static const _repo = 'sasungeee/knu_schedule';
-  static const _releasesApi =
-      'https://api.github.com/repos/$_repo/releases/latest';
+  static const _channel = MethodChannel('ua.knu.knu_schedule/updates');
+  static final _checksumPattern = RegExp(
+    r'^[a-f0-9]{64}$',
+    caseSensitive: false,
+  );
+  static const _abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'];
 
   final _dio = Dio(
     BaseOptions(
@@ -54,307 +67,196 @@ class UpdateService {
     ),
   );
 
-  final _progressController = StreamController<UpdateProgress>.broadcast();
-  Stream<UpdateProgress> get progressStream => _progressController.stream;
+  final _progress = StreamController<UpdateProgress>.broadcast();
+  Stream<UpdateProgress> get progressStream => _progress.stream;
+  UpdateProgress current = UpdateProgress.idle;
 
-  UpdateProgress _current = UpdateProgress.idle;
-  UpdateProgress get current => _current;
-
-  void _emit(UpdateProgress progress) {
-    _current = progress;
-    if (!_progressController.isClosed) _progressController.add(progress);
-  }
-
-  /// SemVer-порівняння з підтримкою v-префікса та prerelease-тегів.
-  static int compareVersions(String a, String b) {
-    final left = _parseVersion(a);
-    final right = _parseVersion(b);
-
-    final length = left.parts.length > right.parts.length
-        ? left.parts.length
-        : right.parts.length;
-    for (var i = 0; i < length; i++) {
-      final l = i < left.parts.length ? left.parts[i] : 0;
-      final r = i < right.parts.length ? right.parts[i] : 0;
-      if (l != r) return l.compareTo(r);
-    }
-
-    // Стабільна версія новіша за prerelease тієї ж версії.
-    if (left.prerelease.isEmpty && right.prerelease.isNotEmpty) return 1;
-    if (left.prerelease.isNotEmpty && right.prerelease.isEmpty) return -1;
-    if (left.prerelease.isEmpty) return 0;
-
-    final preLength = left.prerelease.length > right.prerelease.length
-        ? left.prerelease.length
-        : right.prerelease.length;
-    for (var i = 0; i < preLength; i++) {
-      if (i >= left.prerelease.length) return -1;
-      if (i >= right.prerelease.length) return 1;
-
-      final l = left.prerelease[i];
-      final r = right.prerelease[i];
-      if (l == r) continue;
-      final li = int.tryParse(l);
-      final ri = int.tryParse(r);
-      if (li != null && ri != null) return li.compareTo(ri);
-      if (li != null) return -1;
-      if (ri != null) return 1;
-      return l.compareTo(r);
-    }
-    return 0;
-  }
-
-  static _ParsedVersion _parseVersion(String value) {
-    final normalized = value.trim().replaceFirst(RegExp(r'^[vV]'), '');
-    final withoutBuild = normalized.split('+').first;
-    final split = withoutBuild.split('-');
-    final numeric = split.first
-        .split('.')
-        .map((part) => int.tryParse(part) ?? 0)
-        .toList();
-    return _ParsedVersion(
-      numeric,
-      split.length > 1 ? split.skip(1).join('-').split('.') : const [],
-    );
-  }
-
-  /// Перевіряє GitHub Releases. null означає, що новішої версії немає.
-  /// Помилки мережі/формату повертаються окремо, а не маскуються як «актуальна версія».
-  Future<({String version, String tag, String apkUrl, String? sha256Url, String body})?>
-      checkForUpdate() async {
-    try {
-      final info = await PackageInfo.fromPlatform();
-      final currentVersion = info.version;
-
-      final response = await _dio.get<dynamic>(_releasesApi);
-      if (response.statusCode != 200) {
-        throw UpdateCheckException(
-          'GitHub повернув HTTP ${response.statusCode ?? 'невідому помилку'}',
-        );
-      }
-
-      final data = response.data;
-      if (data is! Map) {
-        throw const UpdateCheckException('GitHub повернув некоректні дані релізу');
-      }
-
-      final tag = data['tag_name']?.toString().trim() ?? '';
-      if (tag.isEmpty) {
-        throw const UpdateCheckException('У останнього релізу немає тегу версії');
-      }
-
-      final remoteVersion = tag.replaceFirst(RegExp(r'^[vV]'), '');
-      if (compareVersions(remoteVersion, currentVersion) <= 0) return null;
-
-      final rawAssets = data['assets'];
-      final assets = rawAssets is List ? rawAssets : const [];
-      final apkAssets = assets.where((asset) {
-        if (asset is! Map) return false;
-        final name = asset['name']?.toString().toLowerCase() ?? '';
-        return name.endsWith('.apk');
-      }).toList();
-
-      if (apkAssets.isEmpty) {
-        throw UpdateCheckException(
-          'У релізі $tag немає APK-файлу для встановлення',
-        );
-      }
-
-      // Якщо реліз містить кілька APK, надаємо перевагу універсальному.
-      apkAssets.sort((a, b) {
-        final an = a['name']?.toString().toLowerCase() ?? '';
-        final bn = b['name']?.toString().toLowerCase() ?? '';
-        final aUniversal = an.contains('universal') ? 0 : 1;
-        final bUniversal = bn.contains('universal') ? 0 : 1;
-        return aUniversal.compareTo(bUniversal);
-      });
-
-      final selectedAsset = apkAssets.first;
-      final apkName = selectedAsset['name']?.toString() ?? '';
-      final apkUrl = selectedAsset['browser_download_url']?.toString() ?? '';
-      if (apkUrl.isEmpty || !apkUrl.startsWith('https://')) {
-        throw UpdateCheckException('У релізі $tag немає коректного посилання на APK');
-      }
-
-      String? sha256Url;
-      for (final asset in assets) {
-        if (asset is! Map) continue;
-        final name = asset['name']?.toString().toLowerCase() ?? '';
-        if (name == '${apkName.toLowerCase()}.sha256') {
-          final candidate = asset['browser_download_url']?.toString() ?? '';
-          if (candidate.startsWith('https://')) sha256Url = candidate;
-          break;
-        }
-      }
-
-      return (
-        version: remoteVersion,
-        tag: tag,
-        apkUrl: apkUrl,
-        sha256Url: sha256Url,
-        body: data['body']?.toString() ?? '',
-      );
-    } on UpdateCheckException {
-      rethrow;
-    } on DioException catch (e) {
-      debugPrint('Update check failed: $e');
-      throw UpdateCheckException(_networkError(e));
-    } catch (e) {
-      debugPrint('Update check failed: $e');
-      throw UpdateCheckException('Не вдалося перевірити оновлення: $e');
-    }
-  }
-
-  /// Завантажує APK і відкриває системний інсталятор Android.
-  /// Саме встановлення користувач має підтвердити у вікні Android.
-  Future<bool> downloadAndInstall(
-    String apkUrl,
-    String version, {
-    String? sha256Url,
-  }) async {
-    try {
-      if (!Platform.isAndroid) {
-        throw Exception('Автоматичне встановлення APK доступне лише на Android');
-      }
-
-      final status = await Permission.requestInstallPackages.request();
-      if (!status.isGranted) {
-        _emit(const UpdateProgress(
-          isActive: false,
-          isError: true,
-          errorMessage: 'Дозвольте встановлення невідомих програм у налаштуваннях Android',
-        ));
-        return false;
-      }
-
-      final dir = await getTemporaryDirectory();
-      final safeVersion = version.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-      final file = File('${dir.path}/knu_schedule_$safeVersion.apk');
-      if (await file.exists()) await file.delete();
-
-      _emit(const UpdateProgress(
-        progress: 0,
-        status: 'Завантаження…',
-        isActive: true,
-      ));
-
-      await _dio.download(
-        apkUrl,
-        file.path,
-        onReceiveProgress: (received, total) {
-          if (total > 0) {
-            final value = received / total;
-            _emit(UpdateProgress(
-              progress: value,
-              status: 'Завантаження ${(value * 100).toStringAsFixed(0)}%',
-              isActive: true,
-            ));
-          } else {
-            _emit(const UpdateProgress(
-              progress: -1,
-              status: 'Завантаження…',
-              isActive: true,
-            ));
-          }
-        },
-      );
-
-      if (!await file.exists() || await file.length() < 1024 * 1024) {
-        throw Exception('Завантажений APK неповний або пошкоджений');
-      }
-
-      if (sha256Url != null) {
-        _emit(const UpdateProgress(
-          progress: 1,
-          status: 'Перевірка файлу…',
-          isActive: true,
-        ));
-        final checksumResponse = await _dio.get<String>(
-          sha256Url,
-          options: Options(responseType: ResponseType.plain),
-        );
-        final expected = RegExp(r'[a-fA-F0-9]{64}')
-            .firstMatch(checksumResponse.data ?? '')
-            ?.group(0)
-            ?.toLowerCase();
-        if (expected == null) {
-          throw Exception('GitHub не надав коректну контрольну суму APK');
-        }
-
-        final sink = _SingleDigestSink();
-        final converter = sha256.startChunkedConversion(sink);
-        await for (final chunk in file.openRead()) {
-          converter.add(chunk);
-        }
-        converter.close();
-        final actual = sink.digest?.toString();
-        if (actual == null) {
-          throw Exception('Не вдалося обчислити контрольну суму APK');
-        }
-        if (actual != expected) {
-          await file.delete();
-          throw Exception('Контрольна сума APK не збігається. Файл видалено.');
-        }
-      }
-
-      _emit(const UpdateProgress(
-        progress: 1,
-        status: 'Відкриття інсталятора…',
-        isActive: true,
-      ));
-
-      final result = await OpenFilex.open(file.path);
-      if (result.type != ResultType.done) {
-        _emit(UpdateProgress(
-          isActive: false,
-          isError: true,
-          errorMessage: 'Не вдалося відкрити APK: ${result.message}',
-        ));
-        return false;
-      }
-
-      await Future.delayed(const Duration(seconds: 2));
-      _emit(UpdateProgress.idle);
-      return true;
-    } catch (e) {
-      _emit(UpdateProgress(
-        isActive: false,
-        isError: true,
-        errorMessage: 'Помилка оновлення: $e',
-      ));
-      return false;
-    }
-  }
-
-  static String _networkError(DioException error) {
-    final status = error.response?.statusCode;
-    if (status == 403 || status == 429) {
-      return 'GitHub тимчасово обмежив запити. Спробуйте пізніше.';
-    }
-    if (status != null) return 'Помилка GitHub: HTTP $status';
-    return 'Немає з’єднання з GitHub. Перевірте інтернет.';
+  void _emit(UpdateProgress value) {
+    current = value;
+    _progress.add(value);
   }
 
   void dismissError() => _emit(UpdateProgress.idle);
 
-  void dispose() => _progressController.close();
-}
+  static int compareVersions(String left, String right) =>
+      _version(left).compareTo(_version(right));
 
-class _ParsedVersion {
-  final List<int> parts;
-  final List<String> prerelease;
-
-  const _ParsedVersion(this.parts, this.prerelease);
-}
-
-class _SingleDigestSink implements Sink<Digest> {
-  Digest? digest;
-
-  @override
-  void add(Digest value) {
-    digest = value;
+  static Version _version(String text) {
+    final value = text
+        .trim()
+        .replaceFirst(RegExp(r'^[vV]'), '')
+        .split('+')
+        .first;
+    // Build metadata is not part of release precedence.
+    return Version.parse(value);
   }
 
-  @override
-  void close() {}
+  Uri? _releaseUrl(Object? value) {
+    if (value is! String) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'github.com' ||
+        uri.port != 443 ||
+        uri.userInfo.isNotEmpty ||
+        !uri.path.startsWith('/$_repo/releases/download/')) {
+      return null;
+    }
+    return uri;
+  }
+
+  Future<AppUpdate?> checkForUpdate() async {
+    if (current.isActive) return null;
+    _emit(const UpdateProgress('Перевірка оновлень…'));
+    try {
+      final installed = await PackageInfo.fromPlatform();
+      final response = await _dio.get<Map<String, dynamic>>(
+        'https://api.github.com/repos/$_repo/releases/latest',
+      );
+      final release = response.data;
+      final tag = release?['tag_name'];
+      if (tag is! String) {
+        throw const UpdateException('У релізу GitHub немає версії');
+      }
+      if (compareVersions(tag, installed.version) <= 0) return null;
+
+      final assets = (release?['assets'] as List<dynamic>? ?? const [])
+          .whereType<Map>();
+      final deviceAbis =
+          await _channel.invokeListMethod<String>('supportedAbis') ?? const [];
+      int priority(String name) {
+        final abi = _abis.where(name.contains).firstOrNull;
+        if (abi == null) return 0;
+        final index = deviceAbis.indexOf(abi);
+        return index < 0 ? _abis.length + 1 : index + 1;
+      }
+
+      final apks =
+          assets.where((asset) {
+            final name = asset['name']?.toString().toLowerCase() ?? '';
+            return name.endsWith('.apk') &&
+                priority(name) <= _abis.length &&
+                _releaseUrl(asset['browser_download_url']) != null;
+          }).toList()..sort(
+            (left, right) => priority(left['name'].toString().toLowerCase())
+                .compareTo(priority(right['name'].toString().toLowerCase())),
+          );
+      if (apks.isEmpty) {
+        throw UpdateException('У релізі $tag немає сумісного APK');
+      }
+
+      final apk = apks.first;
+      final name = apk['name'];
+      final digest = (apk['digest'] as String?)?.replaceFirst('sha256:', '');
+      final sidecar = assets
+          .where((asset) => asset['name'] == '$name.sha256')
+          .firstOrNull;
+      return AppUpdate(
+        version: _version(tag).toString(),
+        url: _releaseUrl(apk['browser_download_url'])!,
+        notes: release?['body'] as String? ?? '',
+        size: apk['size'] as int?,
+        digest: digest != null && _checksumPattern.hasMatch(digest)
+            ? digest
+            : null,
+        checksumUrl: _releaseUrl(sidecar?['browser_download_url']),
+      );
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      throw UpdateException(switch (status) {
+        403 || 429 => 'GitHub обмежив запити. Спробуйте пізніше',
+        404 => 'GitHub не знайшов опублікованого релізу',
+        null => 'Не вдалося з’єднатися з GitHub',
+        _ => 'GitHub повернув HTTP $status',
+      });
+    } on FormatException {
+      throw const UpdateException('Некоректна версія в GitHub Releases');
+    } finally {
+      _emit(UpdateProgress.idle);
+    }
+  }
+
+  Future<void> downloadAndInstall(AppUpdate update) async {
+    if (current.isActive) return;
+    _emit(const UpdateProgress('Завантаження APK…'));
+    File? file;
+    var launched = false;
+    try {
+      final dir = await getTemporaryDirectory();
+      file = File('${dir.path}/knu_schedule_${update.version}.apk');
+      await _dio.download(
+        update.url.toString(),
+        file.path,
+        onReceiveProgress: (received, total) {
+          final size = total > 0 ? total : update.size;
+          _emit(
+            UpdateProgress(
+              'Завантаження APK…',
+              progress: size != null && size > 0
+                  ? (received / size).clamp(0.0, 1.0)
+                  : null,
+            ),
+          );
+        },
+      );
+      final bytes = await file.length();
+      if (bytes == 0 || (update.size != null && bytes != update.size)) {
+        throw const UpdateException('APK завантажився не повністю');
+      }
+
+      _emit(const UpdateProgress('Перевірка APK…'));
+      final expected = update.digest ?? await _readChecksum(update.checksumUrl);
+      if (expected != null) {
+        final actual = await sha256.bind(file.openRead()).single;
+        if (actual.toString() != expected.toLowerCase()) {
+          throw const UpdateException('Контрольна сума APK не збігається');
+        }
+      }
+      final issue = await _channel.invokeMethod<String>('checkApk', file.path);
+      if (issue != null) throw UpdateException(issue);
+
+      _emit(const UpdateProgress('Відкриття інсталятора…'));
+      if (await _channel.invokeMethod<bool>('allowInstall') != true) {
+        throw const UpdateException(
+          'Дозвольте встановлення APK і повторіть оновлення',
+        );
+      }
+      final result = await OpenFilex.open(
+        file.path,
+        type: 'application/vnd.android.package-archive',
+      );
+      if (result.type != ResultType.done) {
+        throw const UpdateException('Не вдалося відкрити інсталятор Android');
+      }
+      launched = true;
+      _emit(UpdateProgress.idle);
+    } on UpdateException catch (error) {
+      _emit(UpdateProgress(error.message, isError: true));
+    } on Exception {
+      _emit(
+        const UpdateProgress('Не вдалося завантажити оновлення', isError: true),
+      );
+    } finally {
+      if (!launched && file != null) {
+        try {
+          if (await file.exists()) await file.delete();
+        } on FileSystemException {
+          // The temporary directory is managed by Android.
+        }
+      }
+    }
+  }
+
+  Future<String?> _readChecksum(Uri? url) async {
+    if (url == null) return null;
+    final response = await _dio.get<String>(
+      url.toString(),
+      options: Options(responseType: ResponseType.plain),
+    );
+    final value = response.data?.trim().split(RegExp(r'\s+')).firstOrNull;
+    if (value == null || !_checksumPattern.hasMatch(value)) {
+      throw const UpdateException('Некоректна контрольна сума APK у релізі');
+    }
+    return value;
+  }
 }

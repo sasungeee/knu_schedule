@@ -1,7 +1,3 @@
-import 'dart:io';
-import 'dart:typed_data';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -98,7 +94,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     // Нова розмітка: текст у adsDate (HTML/plain).
     // Стара: adsR1 + adsDate = коди для /time-table/show-ads.
     final adsPayload = lesson.adsDate ?? '';
-    final bool looksLikeOldCodes = lesson.adsR1 != null &&
+    final bool looksLikeOldCodes =
+        lesson.adsR1 != null &&
         lesson.adsR1 != 1 &&
         adsPayload.length <= 24 &&
         !adsPayload.contains('<') &&
@@ -118,18 +115,14 @@ class _ScheduleScreenState extends State<ScheduleScreen>
         builder: (_) => const Center(child: CircularProgressIndicator()),
       );
       try {
-        text = await widget.api.getAds(
-          r1: lesson.adsR1!,
-          r2: adsPayload,
-        );
+        text = await widget.api.getAds(r1: lesson.adsR1!, r2: adsPayload);
         if (!mounted) return;
         Navigator.of(context).pop();
       } catch (e) {
         if (!mounted) return;
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Помилка: $e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Помилка: $e')));
         return;
       }
     }
@@ -164,10 +157,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Анонс',
-                style: Theme.of(ctx).textTheme.titleLarge,
-              ),
+              Text('Анонс', style: Theme.of(ctx).textTheme.titleLarge),
               Text(
                 '${lesson.subjectShort} · ${lesson.date}',
                 style: Theme.of(ctx).textTheme.bodySmall,
@@ -351,8 +341,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     'грудень',
   ];
 
-  String _monthLabel(DateTime m) =>
-      '${_ukMonths[m.month]} ${m.year}';
+  String _monthLabel(DateTime m) => '${_ukMonths[m.month]} ${m.year}';
 
   List<DaySchedule> _daysForMonth(int year, int month) {
     final days = _schedule?.days ?? const <DaySchedule>[];
@@ -365,10 +354,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   Future<Uint8List> _buildMonthPdf(int year, int month) async {
     final g = widget.group;
     final filtered = _daysForMonth(year, month);
-    final fontData =
-        await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
-    final fontBoldData =
-        await rootBundle.load('assets/fonts/NotoSans-Bold.ttf');
+    final fontData = await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
+    final fontBoldData = await rootBundle.load(
+      'assets/fonts/NotoSans-Bold.ttf',
+    );
     final font = pw.Font.ttf(fontData);
     final fontBold = pw.Font.ttf(fontBoldData);
 
@@ -394,7 +383,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
             pw.SizedBox(height: 2),
             pw.Text(
               '${g.name}  ·  ${g.course} курс  ·  ${g.facultyName}',
-              style: pw.TextStyle(font: font, fontSize: 10, color: PdfColors.grey700),
+              style: pw.TextStyle(
+                font: font,
+                fontSize: 10,
+                color: PdfColors.grey700,
+              ),
             ),
             pw.Text(
               _monthLabel(DateTime(year, month)),
@@ -410,11 +403,19 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           children: [
             pw.Text(
               'Оновлено: ${DateFormat('dd.MM.yyyy HH:mm').format(_schedule!.loadedAt)}',
-              style: pw.TextStyle(font: font, fontSize: 8, color: PdfColors.grey600),
+              style: pw.TextStyle(
+                font: font,
+                fontSize: 8,
+                color: PdfColors.grey600,
+              ),
             ),
             pw.Text(
               'Стор. ${ctx.pageNumber} / ${ctx.pagesCount}',
-              style: pw.TextStyle(font: font, fontSize: 8, color: PdfColors.grey600),
+              style: pw.TextStyle(
+                font: font,
+                fontSize: 8,
+                color: PdfColors.grey600,
+              ),
             ),
           ],
         ),
@@ -461,8 +462,9 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                           if (l.timeStart.isNotEmpty) l.timeStart,
                           if (l.timeEnd.isNotEmpty) l.timeEnd,
                         ].join('–');
-                        final pair =
-                            l.pairNumber > 0 ? '${l.pairNumber} пара' : '';
+                        final pair = l.pairNumber > 0
+                            ? '${l.pairNumber} пара'
+                            : '';
                         final head = [
                           if (pair.isNotEmpty) pair,
                           if (time.isNotEmpty) time,
@@ -540,9 +542,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       months.putIfAbsent(key, () => DateTime(dt.year, dt.month));
     }
     if (months.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Немає дат у розкладі')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Немає дат у розкладі')));
       return;
     }
 
@@ -630,7 +631,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       Navigator.of(context).pop(); // progress
 
       final g = widget.group;
-      final safeName = g.name.replaceAll(RegExp(r'[^\wа-яА-ЯіІїЇєЄґҐ\-]+'), '_');
+      final safeName = g.name.replaceAll(
+        RegExp(r'[^\wа-яА-ЯіІїЇєЄґҐ\-]+'),
+        '_',
+      );
       final fileName =
           'rozklad_${safeName}_${chosen.year}_${chosen.month.toString().padLeft(2, '0')}.pdf';
 
@@ -641,51 +645,31 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           ? fileName
           : '$fileName.pdf';
 
-      Uri? uri;
-
-      if (Platform.isAndroid) {
-        final String? savedUri = await const MethodChannel(
-          'ua.knu.knu_schedule/save_pdf',
-        ).invokeMethod<String>('savePdf', {
-          'fileName': saveFileName,
-          'bytes': bytes,
-        });
-
-        if (savedUri != null) {
-          uri = Uri.parse(savedUri);
-        }
-      } else {
-        uri = await FilePicker.saveFile(
-          dialogTitle: 'Зберегти розклад',
-          fileName: saveFileName,
-          type: FileType.custom,
-          allowedExtensions: const ['pdf'],
-          bytes: bytes,
-        );
-      }
+      final uri = await const MethodChannel('ua.knu.knu_schedule/save_pdf')
+          .invokeMethod<String>('savePdf', {
+            'fileName': saveFileName,
+            'bytes': bytes,
+          });
 
       if (!mounted) return;
 
       if (uri == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Збереження скасовано')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Збереження скасовано')));
         return;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Збережено:\n$uri')),
-      );
-
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Збережено:\n$uri')));
     } catch (e) {
       if (!mounted) return;
       // Закрити прогрес, якщо ще відкритий.
       if (Navigator.of(context).canPop()) {
         Navigator.of(context).pop();
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Помилка PDF: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Помилка PDF: $e')));
     }
   }
 
@@ -730,33 +714,35 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_error!, textAlign: TextAlign.center),
-                        const SizedBox(height: 12),
-                        FilledButton(onPressed: _load, child: const Text('Повторити')),
-                      ],
-                    ),
-                  ),
-                )
-              : TabBarView(
-                  controller: _tabs,
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildDayView(),
-                    _buildListView(),
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: _load,
+                      child: const Text('Повторити'),
+                    ),
                   ],
                 ),
+              ),
+            )
+          : TabBarView(
+              controller: _tabs,
+              children: [_buildDayView(), _buildListView()],
+            ),
     );
   }
 
   Widget _buildDayView() {
     final days = _schedule?.days ?? [];
     if (days.isEmpty) {
-      return const Center(child: Text('Розклад порожній або ще не опублікований'));
+      return const Center(
+        child: Text('Розклад порожній або ще не опублікований'),
+      );
     }
     final day = days[_dayIndex.clamp(0, days.length - 1)];
     return Column(
@@ -774,10 +760,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               return Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: ChoiceChip(
-                  label: Text(
-                    chipText,
-                    style: const TextStyle(fontSize: 13),
-                  ),
+                  label: Text(chipText, style: const TextStyle(fontSize: 13)),
                   selected: selected,
                   onSelected: (_) => setState(() => _dayIndex = i),
                 ),
@@ -816,9 +799,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
                 '${d.weekday}, ${d.date}',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             if (d.lessons.isEmpty)
@@ -827,9 +809,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 child: Text('Вихідний / немає пар'),
               )
             else
-              ...d.lessons.map(
-                (l) => _LessonCard(lesson: l, onAds: _showAds),
-              ),
+              ...d.lessons.map((l) => _LessonCard(lesson: l, onAds: _showAds)),
           ],
         );
       },
@@ -878,9 +858,8 @@ class _LessonCard extends StatelessWidget {
                       children: [
                         Text(
                           '${lesson.pairNumber} пара',
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(width: 8),
                         Text(

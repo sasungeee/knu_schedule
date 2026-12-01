@@ -59,18 +59,20 @@ class _PickerScreenState extends State<PickerScreen> {
       _group = null;
       _courses = [];
       _groups = [];
+      _loadingCourses = f != null;
+      _loadingGroups = false;
+      _error = null;
     });
     if (f == null) return;
-    setState(() => _loadingCourses = true);
     try {
       final courses = await widget.api.getCourses(f.id);
-      if (!mounted) return;
+      if (!mounted || _faculty != f) return;
       setState(() {
         _courses = courses;
         _loadingCourses = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _faculty != f) return;
       setState(() {
         _error = e.toString();
         _loadingCourses = false;
@@ -79,26 +81,28 @@ class _PickerScreenState extends State<PickerScreen> {
   }
 
   Future<void> _onCourse(int? c) async {
+    final faculty = _faculty;
     setState(() {
       _course = c;
       _group = null;
       _groups = [];
+      _loadingGroups = c != null && faculty != null;
+      _error = null;
     });
-    if (c == null || _faculty == null) return;
-    setState(() => _loadingGroups = true);
+    if (c == null || faculty == null) return;
     try {
       final groups = await widget.api.getGroups(
-        facultyId: _faculty!.id,
-        facultyName: _faculty!.name,
+        facultyId: faculty.id,
+        facultyName: faculty.name,
         course: c,
       );
-      if (!mounted) return;
+      if (!mounted || _faculty != faculty || _course != c) return;
       setState(() {
         _groups = groups;
         _loadingGroups = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _faculty != faculty || _course != c) return;
       setState(() {
         _error = e.toString();
         _loadingGroups = false;
@@ -125,7 +129,20 @@ class _PickerScreenState extends State<PickerScreen> {
                     color: Theme.of(context).colorScheme.errorContainer,
                     child: Padding(
                       padding: const EdgeInsets.all(12),
-                      child: Text(_error!),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(_error!),
+                          TextButton(
+                            onPressed: _faculties.isEmpty
+                                ? _loadFaculties
+                                : _course != null
+                                ? () => _onCourse(_course)
+                                : () => _onFaculty(_faculty),
+                            child: const Text('Спробувати ще раз'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 Text(
@@ -134,7 +151,7 @@ class _PickerScreenState extends State<PickerScreen> {
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<Faculty>(
-                  value: _faculty,
+                  initialValue: _faculty,
                   isExpanded: true,
                   decoration: const InputDecoration(
                     border: OutlineInputBorder(),
@@ -157,7 +174,7 @@ class _PickerScreenState extends State<PickerScreen> {
                   const LinearProgressIndicator()
                 else
                   DropdownButtonFormField<int>(
-                    value: _course,
+                    initialValue: _course,
                     isExpanded: true,
                     decoration: const InputDecoration(
                       border: OutlineInputBorder(),
@@ -165,10 +182,7 @@ class _PickerScreenState extends State<PickerScreen> {
                     ),
                     items: _courses
                         .map(
-                          (c) => DropdownMenuItem(
-                            value: c,
-                            child: Text('$c'),
-                          ),
+                          (c) => DropdownMenuItem(value: c, child: Text('$c')),
                         )
                         .toList(),
                     onChanged: _faculty == null ? null : _onCourse,
@@ -180,7 +194,7 @@ class _PickerScreenState extends State<PickerScreen> {
                   const LinearProgressIndicator()
                 else
                   DropdownButtonFormField<Group>(
-                    value: _group,
+                    initialValue: _group,
                     isExpanded: true,
                     decoration: const InputDecoration(
                       border: OutlineInputBorder(),
@@ -188,10 +202,8 @@ class _PickerScreenState extends State<PickerScreen> {
                     ),
                     items: _groups
                         .map(
-                          (g) => DropdownMenuItem(
-                            value: g,
-                            child: Text(g.name),
-                          ),
+                          (g) =>
+                              DropdownMenuItem(value: g, child: Text(g.name)),
                         )
                         .toList(),
                     onChanged: _course == null
@@ -202,15 +214,7 @@ class _PickerScreenState extends State<PickerScreen> {
                 FilledButton.icon(
                   onPressed: _group == null ? null : _confirm,
                   icon: const Icon(Icons.push_pin),
-                  label: const Text('Закріпити й відкрити'),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Групу можна буде змінити або додати інші в будь-який момент.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                  textAlign: TextAlign.center,
+                  label: const Text('Вибрати групу'),
                 ),
               ],
             ),

@@ -1,136 +1,102 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'screens/home_screen.dart';
-import 'services/update_service.dart' show updateService, UpdateProgress;
-import 'services/widget_service.dart';
+import 'services/update_service.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-    ),
-  );
-
-  // Віджети + фонове оновлення о 00:00
-  await WidgetService.init();
-
-  runApp(const KnuScheduleApp());
-}
+void main() => runApp(const KnuScheduleApp());
 
 class KnuScheduleApp extends StatelessWidget {
   const KnuScheduleApp({super.key});
 
+  ThemeData _theme(Brightness brightness) => ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(0xFF1E3A8A),
+      brightness: brightness,
+    ),
+  );
+
   @override
-  Widget build(BuildContext context) {
-    final seed = const Color(0xFF1E3A8A);
-    return MaterialApp(
-      title: 'Розклад КНУ',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seed,
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-        appBarTheme: const AppBarTheme(centerTitle: false),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: Colors.black.withValues(alpha: 0.06)),
-          ),
-        ),
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seed,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-        appBarTheme: const AppBarTheme(centerTitle: false),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-      ),
-      home: const UpdateProgressOverlay(child: HomeScreen()),
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Розклад КНУ',
+    debugShowCheckedModeBanner: false,
+    theme: _theme(Brightness.light),
+    darkTheme: _theme(Brightness.dark),
+    home: const HomeScreen(),
+    builder: (_, child) => _UpdateProgressOverlay(child: child!),
+  );
 }
 
-/// Тонка смужка прогресу знизу екрану (2–3 px) під час завантаження APK.
-class UpdateProgressOverlay extends StatelessWidget {
+class _UpdateProgressOverlay extends StatelessWidget {
+  const _UpdateProgressOverlay({required this.child});
   final Widget child;
-  const UpdateProgressOverlay({super.key, required this.child});
 
   @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<UpdateProgress>(
-      stream: updateService.progressStream,
-      initialData: updateService.current,
-      builder: (context, snapshot) {
-        final p = snapshot.data ?? UpdateProgress.idle;
-        return Stack(
-          children: [
-            child,
-            if (p.isActive || p.isError)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (p.isError && p.errorMessage != null)
-                        Material(
-                          color: Colors.red.shade800,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    p.errorMessage!,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                    ),
+  Widget build(BuildContext context) => StreamBuilder<UpdateProgress>(
+    stream: updateService.progressStream,
+    initialData: updateService.current,
+    builder: (context, snapshot) {
+      final state = snapshot.data ?? UpdateProgress.idle;
+      final colors = Theme.of(context).colorScheme;
+      return Stack(
+        children: [
+          child,
+          if (state.isActive || state.isError)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(
+                minimum: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Material(
+                  color: state.isError
+                      ? colors.errorContainer
+                      : colors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(16),
+                  elevation: 4,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 440),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 10,
+                        horizontal: 16,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  state.progress == null
+                                      ? state.status
+                                      : '${state.status} ${(state.progress! * 100).round()}%',
+                                  style: TextStyle(
+                                    color: state.isError
+                                        ? colors.onErrorContainer
+                                        : colors.onSurface,
                                   ),
                                 ),
+                              ),
+                              if (state.isError)
                                 IconButton(
-                                  icon: const Icon(Icons.close, size: 16, color: Colors.white),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
+                                  tooltip: 'Закрити',
                                   onPressed: updateService.dismissError,
+                                  icon: const Icon(Icons.close),
                                 ),
-                              ],
-                            ),
+                            ],
                           ),
-                        ),
-                      if (p.isActive)
-                        LinearProgressIndicator(
-                          value: p.progress >= 0 ? p.progress : null,
-                          minHeight: 3,
-                          backgroundColor: Colors.transparent,
-                          color: const Color(0xFF1E3A8A),
-                        ),
-                    ],
+                          if (state.isActive) ...[
+                            const SizedBox(height: 8),
+                            LinearProgressIndicator(value: state.progress),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-          ],
-        );
-      },
-    );
-  }
+            ),
+        ],
+      );
+    },
+  );
 }

@@ -1,14 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/cabinet.dart';
 import '../models/models.dart';
 import '../services/knu_api.dart';
 import '../services/storage.dart';
-import '../services/update_service.dart' show updateService;
 import '../services/widget_service.dart';
+import 'cabinet_screen.dart';
 import 'login_screen.dart';
 import 'picker_screen.dart';
+import 'registration_screen.dart';
 import 'schedule_screen.dart';
+import 'update_action.dart';
+import 'widget_group_picker.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -17,556 +23,428 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
+enum _Menu { registration, update, logout }
+
 class _HomeScreenState extends State<HomeScreen> {
   static const _widgetChannel = MethodChannel('ua.knu.knu_schedule/widget');
 
   final _storage = AppStorage();
   final _api = KnuApi();
-  List<Group> _pinned = [];
-  int? _primaryId;
-  bool _loading = true;
+  PinnedGroups _groups = const PinnedGroups([], null);
+  bool _initializing = true;
   bool _authenticated = false;
-  bool _checkingAuth = true;
-  bool _pendingWidgetSetup = false;
-  bool _openingWidgetSetup = false;
+  bool _savingGroups = false;
+  bool _handlingWidgets = false;
+  int _tab = 0;
+  ({int id, String mode})? _widgetRequest;
 
   @override
   void initState() {
     super.initState();
-    _widgetChannel.setMethodCallHandler(_handleWidgetChannelCall);
-    _bootstrap();
-    _consumeWidgetSetupRequest();
-  }
-
-  Future<dynamic> _handleWidgetChannelCall(MethodCall call) async {
-    if (call.method == 'openWidgetSetup') {
-      try {
-        await _widgetChannel.invokeMethod<bool>('consumeWidgetSetupRequest');
-      } catch (_) {}
-      _pendingWidgetSetup = true;
-      await _tryOpenWidgetSetup();
-    }
-    return null;
-  }
-
-  Future<void> _consumeWidgetSetupRequest() async {
-    try {
-      final requested = await _widgetChannel.invokeMethod<bool>(
-            'consumeWidgetSetupRequest',
-          ) ??
-          false;
-      if (requested) {
-        _pendingWidgetSetup = true;
-        await _tryOpenWidgetSetup();
-      }
-    } catch (e) {
-      debugPrint('Could not read widget launch action: $e');
-    }
-  }
-
-  Future<void> _tryOpenWidgetSetup() async {
-    if (!_pendingWidgetSetup ||
-        !_authenticated ||
-        _loading ||
-        _openingWidgetSetup ||
-        !mounted) {
-      return;
-    }
-
-    _pendingWidgetSetup = false;
-    _openingWidgetSetup = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _openWidgetSetupFlow();
+    _widgetChannel.setMethodCallHandler((call) async {
+      if (call.method == 'widgetRequest') await _readWidgetRequest();
     });
-  }
-
-  Future<void> _openWidgetSetupFlow() async {
-    try {
-      if (mounted) await _configureWidget();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Не вдалося налаштувати віджет: $e')),
-        );
-      }
-    } finally {
-      _openingWidgetSetup = false;
-      if (mounted && _pendingWidgetSetup) {
-        await _tryOpenWidgetSetup();
-      }
-    }
+    unawaited(_readWidgetRequest());
+    unawaited(_restore());
   }
 
   @override
   void dispose() {
+    _widgetChannel.setMethodCallHandler(null);
     _api.dispose();
     super.dispose();
   }
 
-  Future<void> _bootstrap() async {
-    setState(() {
-      _checkingAuth = true;
-      _loading = true;
-    });
-
-    final creds = await _storage.loadCredentials();
-    if (creds != null) {
-      try {
-        _api.setCredentials(creds.username, creds.password);
-        await _api.login(creds.username, creds.password);
-        if (!mounted) return;
-        setState(() {
-          _authenticated = true;
-          _checkingAuth = false;
-        });
-        await _reload();
-        // Тиха перевірка оновлень + оновлення віджета
-        _checkUpdate(silent: true);
-        WidgetService.updateWidgetData();
-        await _tryOpenWidgetSetup();
-        return;
-      } catch (_) {
-        if (!mounted) return;
-        setState(() {
-          _authenticated = false;
-          _checkingAuth = false;
-          _loading = false;
-        });
-        return;
+  Future<void> _restore() async {
+    try {
+      final credentials = await _storage.restoreCredentials();
+      if (credentials != null && mounted) {
+        await _api.login(credentials.username, credentials.password);
+        await _onLogin();
+      }
+    } on Exception {
+      // The sign-in screen allows the user to retry or enter different credentials.
+    } finally {
+      if (mounted) {
+        setState(() => _initializing = false);
+        _processWidgetRequestAfterFrame();
       }
     }
-
-    if (!mounted) return;
-    setState(() {
-      _authenticated = false;
-      _checkingAuth = false;
-      _loading = false;
-    });
   }
 
-  Future<void> _reload() async {
-    final pinned = await _storage.loadPinned();
-    final primary = await _storage.loadPrimaryId();
+  Future<void> _onLogin() async {
+    final groups = await _storage.loadGroups();
     if (!mounted) return;
     setState(() {
-      _pinned = pinned;
-      _primaryId = primary;
-      _loading = false;
-    });
-  }
-
-  Future<void> _onLoginSuccess() async {
-    setState(() {
+      _groups = groups;
       _authenticated = true;
-      _loading = true;
+      _tab = 0;
     });
-    await _reload();
-    _checkUpdate(silent: true);
-    WidgetService.updateWidgetData();
-    await _tryOpenWidgetSetup();
+    unawaited(_refreshWidgets(groups));
+    _processWidgetRequestAfterFrame();
+  }
+
+  Future<void> _refreshWidgets(PinnedGroups groups) async {
+    try {
+      if (_widgetRequest?.mode != 'create') {
+        await WidgetService.migrateLegacyGroup(groups);
+      }
+      await WidgetService.signedIn();
+    } on Exception {
+      if (mounted) _message('Не вдалося запустити оновлення віджетів');
+    }
   }
 
   Future<void> _logout() async {
-    final ok = await showDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Вийти?'),
-        content: const Text(
-          'Сесію буде завершено. Збережені групи залишаться, '
-          'але для перегляду розкладу потрібен повторний вхід.',
-        ),
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Вийти з акаунта?'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Скасувати'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('Вийти'),
           ),
         ],
       ),
     );
-    if (ok != true) return;
-    await _api.logout();
-    await _storage.clearCredentials();
-    if (!mounted) return;
-    setState(() {
-      _authenticated = false;
+    if (confirmed != true || !mounted) return;
+    setState(() => _initializing = true);
+    try {
+      await Future.wait([
+        _storage.clearCredentials(),
+        WidgetService.signedOut(),
+        _api.logout(),
+      ]);
+    } on Exception {
+      if (mounted) _message('Не вдалося завершити всі дії під час виходу');
+    } finally {
+      _api.clearCredentials();
+      if (mounted) {
+        setState(() {
+          _initializing = false;
+          _authenticated = false;
+        });
+      }
+    }
+  }
+
+  Future<Group?> _pickGroup() => Navigator.of(context)
+      .push<Group>(MaterialPageRoute(builder: (_) => PickerScreen(api: _api)));
+
+  Future<void> _addGroup() async {
+    final group = await _pickGroup();
+    if (group != null && mounted) await _saveGroups(_groups.pin(group));
+  }
+
+  Future<void> _saveGroups(PinnedGroups groups) async {
+    if (_savingGroups) return;
+    setState(() => _savingGroups = true);
+    try {
+      await _storage.saveGroups(groups);
+      if (mounted) setState(() => _groups = groups);
+    } on Exception {
+      if (mounted) _message('Не вдалося зберегти групи');
+    } finally {
+      if (mounted) setState(() => _savingGroups = false);
+    }
+  }
+
+  List<Group> get _sortedGroups => [
+    ..._groups.groups.where((group) => group.id == _groups.primaryId),
+    ..._groups.groups.where((group) => group.id != _groups.primaryId),
+  ];
+
+  Future<void> _readWidgetRequest() async {
+    try {
+      final request = await _widgetChannel.invokeMapMethod<String, Object>(
+        'consumeWidgetRequest',
+      );
+      if (request == null || !mounted) return;
+      _widgetRequest = (
+        id: request['id'] as int,
+        mode: request['mode'] as String,
+      );
+      _processWidgetRequestAfterFrame();
+    } on MissingPluginException {
+      // Widget actions are only available with the Android host.
+    }
+  }
+
+  void _processWidgetRequestAfterFrame() {
+    if (!_authenticated ||
+        _initializing ||
+        _handlingWidgets ||
+        _widgetRequest == null) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_processWidgetRequest());
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Future<void> _openPicker() async {
+  Future<void> _processWidgetRequest() async {
+    final request = _widgetRequest;
+    if (request == null ||
+        _handlingWidgets ||
+        !_authenticated ||
+        _initializing) {
+      return;
+    }
+    _handlingWidgets = true;
+    _widgetRequest = null;
+    var saved = false;
     try {
-      final added = await Navigator.of(context).push<Group>(
-        MaterialPageRoute(builder: (_) => PickerScreen(api: _api)),
-      );
-      if (added != null) {
-        await _storage.pin(added);
-        await _reload();
+      final group = await WidgetService.groupFor(request.id);
+      if (!mounted) return;
+      if (request.mode == 'open' && group != null) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        unawaited(_openSchedule(group));
+      } else {
+        saved = await _configureWidget(request.id, group);
       }
-    } on KnuAuthException {
-      if (!mounted) return;
-      setState(() => _authenticated = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Сесія закінчилась. Увійдіть знову.')),
-      );
+    } on Exception {
+      if (mounted) _message('Не вдалося відкрити віджет');
+    } finally {
+      if (request.mode == 'create' && mounted) {
+        await _widgetChannel.invokeMethod<void>('completeWidgetConfiguration', {
+          'saved': saved,
+        });
+      }
+      _handlingWidgets = false;
+      _processWidgetRequestAfterFrame();
     }
   }
 
-  Future<void> _openSchedule(Group group) async {
-    try {
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => ScheduleScreen(group: group, api: _api),
+  Future<bool> _configureWidget(int id, Group? current) async {
+    final group = await Navigator.of(context).push<Group>(
+      MaterialPageRoute(
+        builder: (_) => WidgetGroupPicker(
+          groups: _sortedGroups,
+          current: current,
+          pickGroup: _pickGroup,
         ),
-      );
-    } on KnuAuthException {
-      if (!mounted) return;
-      setState(() => _authenticated = false);
-    }
-  }
-
-  Future<void> _setPrimary(Group g) async {
-    await _storage.setPrimary(g.id);
-    await _reload();
-  }
-
-  Future<void> _unpin(Group g) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Відкріпити?'),
-        content: Text('Група ${g.name} буде прибрана з обраних.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Скасувати'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Відкріпити'),
-          ),
-        ],
       ),
     );
-    if (ok == true) {
-      await _storage.unpin(g.id);
-      await _reload();
-    }
+    if (group == null || !mounted) return false;
+    await WidgetService.setGroup(id, group);
+    return true;
   }
 
-  Future<void> _configureWidget() async {
-    if (_pinned.isEmpty) {
-      await _pickGroupForWidget();
-      return;
-    }
+  Future<void> _openSchedule(Group group) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => ScheduleScreen(group: group, api: _api),
+    ),
+  );
 
-    final current = await WidgetService.getWidgetGroup();
-    if (!mounted) return;
-
-    final selected = await showModalBottomSheet<Group>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                child: Text(
-                  'Група для віджета',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ),
-              ..._pinned.map((g) {
-                final isSelected = current?.id == g.id;
-                return ListTile(
-                  leading: Icon(
-                    isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
-                    color: isSelected ? Theme.of(ctx).colorScheme.primary : null,
-                  ),
-                  title: Text(g.name),
-                  subtitle: Text('${g.facultyName} · ${g.course} курс'),
-                  onTap: () => Navigator.pop(ctx, g),
-                );
-              }),
-              const SizedBox(height: 8),
-            ],
-          ),
-        );
-      },
-    );
-
-    if (selected != null) {
-      await WidgetService.setWidgetGroup(selected);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Віджет: ${selected.name}')),
-      );
-    }
-  }
-
-  Future<void> _pickGroupForWidget() async {
-    try {
-      final selected = await Navigator.of(context).push<Group>(
-        MaterialPageRoute(builder: (_) => PickerScreen(api: _api)),
-      );
-      if (selected == null) return;
-
-      await _storage.pin(selected);
-      await _reload();
-      await WidgetService.setWidgetGroup(selected);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Віджет налаштовано: ${selected.name}')),
-      );
-    } on KnuAuthException {
-      if (!mounted) return;
-      setState(() => _authenticated = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Сесія закінчилась. Увійдіть знову.')),
-      );
-    }
-  }
-
-  Future<void> _checkUpdate({bool silent = false}) async {
-    late final ({String version, String tag, String apkUrl, String? sha256Url, String body})? info;
-    try {
-      info = await updateService.checkForUpdate();
-    } catch (e) {
-      if (!silent && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Не вдалося перевірити оновлення: $e')),
-        );
-      }
-      return;
-    }
-    if (!mounted) return;
-
-    if (info == null) {
-      if (!silent) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('У вас остання версія')),
-        );
-      }
-      return;
-    }
-
-    // Створюємо non-null локальну змінну: Dart не переносить promotion
-    // nullable-змінної через callback builder-а діалогу.
-    final updateInfo = info!;
-
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Доступна нова версія'),
-        content: Text(
-          'Версія ${updateInfo.version} вже доступна.\n\n'
-          '${updateInfo.body.trim().isEmpty ? "Оновлення містить виправлення та покращення." : updateInfo.body}',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Пізніше'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Оновити'),
-          ),
-        ],
+  void _openCabinet(CabinetPage page) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CabinetScreen(page: page, api: _api),
       ),
     );
+  }
 
-    if (go == true) {
-      await updateService.downloadAndInstall(
-        updateInfo.apkUrl,
-        updateInfo.version,
-        sha256Url: updateInfo.sha256Url,
-      );
+  void _message(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void _onMenu(_Menu action) {
+    switch (action) {
+      case _Menu.registration:
+        Navigator.of(context).push<void>(
+          MaterialPageRoute(builder: (_) => RegistrationScreen(api: _api)),
+        );
+      case _Menu.update:
+        unawaited(showUpdateAction(context));
+      case _Menu.logout:
+        unawaited(_logout());
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_checkingAuth) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+    if (_initializing) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-
     if (!_authenticated) {
-      return LoginScreen(
-        api: _api,
-        storage: _storage,
-        onSuccess: _onLoginSuccess,
-      );
+      return LoginScreen(api: _api, storage: _storage, onSuccess: _onLogin);
     }
-
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Розклад КНУ'),
+        title: Text(_tab == 0 ? 'Академічні групи' : 'Кабінет'),
         actions: [
-          IconButton(
-            tooltip: 'Додати групу',
-            onPressed: _openPicker,
-            icon: const Icon(Icons.add),
-          ),
-          PopupMenuButton<String>(
-            onSelected: (v) {
-              if (v == 'logout') _logout();
-              if (v == 'widget') _configureWidget();
-              if (v == 'update') _checkUpdate();
-            },
+          PopupMenuButton<_Menu>(
+            tooltip: 'Акаунт і налаштування',
+            icon: const Icon(Icons.account_circle_outlined),
+            onSelected: _onMenu,
             itemBuilder: (_) => const [
               PopupMenuItem(
-                value: 'widget',
-                child: Text('Група для віджета'),
+                value: _Menu.registration,
+                child: Text('Зареєструватися на заняття'),
               ),
               PopupMenuItem(
-                value: 'update',
+                value: _Menu.update,
                 child: Text('Перевірити оновлення'),
               ),
               PopupMenuItem(
-                value: 'logout',
-                child: Text('Вийти з акаунту'),
+                value: _Menu.logout,
+                child: Text('Вийти з акаунта'),
               ),
             ],
           ),
         ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _pinned.isEmpty
-              ? _EmptyState(onAdd: _openPicker)
-              : RefreshIndicator(
-                  onRefresh: _reload,
-                  child: ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                    itemCount: _pinned.length + 1,
-                    itemBuilder: (context, i) {
-                      if (i == 0) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Text(
-                            'Обрані групи',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        );
-                      }
-                      final g = _pinned[i - 1];
-                      final isPrimary = g.id == _primaryId;
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          leading: CircleAvatar(
-                            backgroundColor: isPrimary
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.surfaceContainerHighest,
-                            foregroundColor: isPrimary
-                                ? theme.colorScheme.onPrimary
-                                : theme.colorScheme.onSurface,
-                            child: Text(
-                              g.name.length >= 2
-                                  ? g.name.substring(0, 2)
-                                  : g.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          title: Text(
-                            g.name,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            '${g.facultyName}\n${g.course} курс',
-                          ),
-                          isThreeLine: true,
-                          trailing: PopupMenuButton<String>(
-                            onSelected: (v) {
-                              if (v == 'primary') _setPrimary(g);
-                              if (v == 'unpin') _unpin(g);
-                            },
-                            itemBuilder: (_) => [
-                              if (!isPrimary)
-                                const PopupMenuItem(
-                                  value: 'primary',
-                                  child: Text('Зробити основною'),
-                                ),
-                              const PopupMenuItem(
-                                value: 'unpin',
-                                child: Text('Відкріпити'),
-                              ),
-                            ],
-                          ),
-                          onTap: () => _openSchedule(g),
-                        ),
-                      );
-                    },
+      body: _tab == 0 ? _buildGroups() : _buildCabinet(),
+      floatingActionButton: _tab == 0 && _groups.groups.isNotEmpty
+          ? FloatingActionButton.extended(
+              onPressed: _savingGroups ? null : _addGroup,
+              icon: const Icon(Icons.group_add_outlined),
+              label: const Text('Додати групу'),
+            )
+          : null,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (index) => setState(() => _tab = index),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.calendar_month_outlined),
+            label: 'Розклад',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.school_outlined),
+            label: 'Кабінет',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroups() {
+    final theme = Theme.of(context);
+    final groups = _sortedGroups;
+    if (groups.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.calendar_month_outlined,
+                size: 72,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Немає закріплених груп',
+                style: theme.textTheme.titleLarge,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _savingGroups ? null : _addGroup,
+                icon: const Icon(Icons.add),
+                label: const Text('Обрати групу'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(
+            'Обрані групи',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        for (final group in groups)
+          Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 8,
+              ),
+              leading: CircleAvatar(
+                backgroundColor: group.id == _groups.primaryId
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.surfaceContainerHighest,
+                foregroundColor: group.id == _groups.primaryId
+                    ? theme.colorScheme.onPrimary
+                    : theme.colorScheme.onSurface,
+                child: Text(
+                  group.name.characters.take(2).toString(),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
                   ),
                 ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openPicker,
-        icon: const Icon(Icons.group_add),
-        label: const Text('Додати групу'),
-      ),
+              ),
+              title: Text(
+                group.name,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text('${group.facultyName}\n${group.course} курс'),
+              isThreeLine: true,
+              onTap: () => _openSchedule(group),
+              trailing: PopupMenuButton<bool>(
+                tooltip: 'Дії з групою',
+                enabled: !_savingGroups,
+                onSelected: (makePrimary) => _saveGroups(
+                  makePrimary
+                      ? _groups.withPrimary(group.id)
+                      : _groups.unpin(group.id),
+                ),
+                itemBuilder: (_) => [
+                  if (group.id != _groups.primaryId)
+                    const PopupMenuItem(
+                      value: true,
+                      child: Text('Зробити основною'),
+                    ),
+                  const PopupMenuItem(value: false, child: Text('Відкріпити')),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
-}
 
-class _EmptyState extends StatelessWidget {
-  final VoidCallback onAdd;
-  const _EmptyState({required this.onAdd});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.calendar_month_outlined,
-              size: 72,
-              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.7),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Немає закріплених груп',
-              style: Theme.of(context).textTheme.titleLarge,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Додай свою групу один раз — і розклад відкриватиметься без вибору факультету та курсу.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: onAdd,
-              icon: const Icon(Icons.add),
-              label: const Text('Обрати групу'),
-            ),
-          ],
+  Widget _buildCabinet() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.fact_check_outlined),
+          title: Text(CabinetPage.individualPlan.title),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _openCabinet(CabinetPage.individualPlan),
         ),
       ),
-    );
-  }
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.event_note_outlined),
+          title: Text(CabinetPage.examSession.title),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _openCabinet(CabinetPage.examSession),
+        ),
+      ),
+    ],
+  );
 }

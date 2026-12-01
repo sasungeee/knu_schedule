@@ -1,33 +1,33 @@
 name: knu_schedule
-description: Зручний розклад занять КНУ (Криворізький національний університет)
+description: Розклад та кабінет студента Криворізького національного університету
 publish_to: "none"
-version: 1.5.0+15
+version: 1.6.0+16
 
 environment:
-  sdk: ">=3.5.0 <4.0.0"
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.47.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
   http: ^1.2.2
   html: ^0.15.5
   shared_preferences: ^2.3.3
   intl: ^0.20.2
   url_launcher: ^6.3.1
-  connectivity_plus: ^7.0.0
+  flutter_secure_storage: '>=10.0.0 <11.0.0'
+  timezone: ^0.11.2
   pdf: ^3.11.1
-  file_picker: ^13.1.0
   # Віджети та фон
   home_widget: ^0.9.4
   workmanager: ^0.10.6
   # Оновлення
   package_info_plus: ^10.2.2
   path_provider: ^2.1.5
-  permission_handler: ^11.3.1
   open_filex: ^4.6.0
   dio: ^5.7.0
   crypto: ^3.0.7
+  pub_semver: ^2.2.0
 
 dev_dependencies:
   flutter_test:

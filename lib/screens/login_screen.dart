@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/knu_api.dart';
 import '../services/storage.dart';
-import '../services/update_service.dart' show updateService;
+import 'update_action.dart';
 
 class LoginScreen extends StatefulWidget {
   final KnuApi api;
   final AppStorage storage;
-  final VoidCallback onSuccess;
+  final Future<void> Function() onSuccess;
 
   const LoginScreen({
     super.key,
@@ -37,13 +38,13 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _prefill() async {
-    final creds = await widget.storage.loadCredentials();
-    if (creds != null && mounted) {
-      setState(() {
+    try {
+      final creds = await widget.storage.loadCredentials();
+      if (creds != null && mounted && _userCtrl.text.isEmpty) {
         _userCtrl.text = creds.username;
-        _passCtrl.text = creds.password;
-        _remember = true;
-      });
+      }
+    } on Exception {
+      // Users can still sign in manually when the device store is unavailable.
     }
   }
 
@@ -68,7 +69,8 @@ class _LoginScreenState extends State<LoginScreen> {
         remember: _remember,
       );
       if (!mounted) return;
-      widget.onSuccess();
+      _passCtrl.clear();
+      await widget.onSuccess();
     } on KnuApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -84,56 +86,14 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _checkUpdate() async {
-    late final ({String version, String tag, String apkUrl, String? sha256Url, String body})? info;
-    try {
-      info = await updateService.checkForUpdate();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Не вдалося перевірити оновлення: $e')),
-      );
-      return;
-    }
-    if (!mounted) return;
-
-    if (info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('У вас остання версія')),
-      );
-      return;
-    }
-
-    // Створюємо non-null локальну змінну: Dart не переносить promotion
-    // nullable-змінної через callback builder-а діалогу.
-    final updateInfo = info!;
-
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Доступна нова версія'),
-        content: Text(
-          'Версія ${updateInfo.version} вже доступна.\n\n'
-          '${updateInfo.body.trim().isEmpty ? "Оновлення містить виправлення та покращення." : updateInfo.body}',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Пізніше'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Оновити'),
-          ),
-        ],
-      ),
+  Future<void> _openRegistrationSite() async {
+    final opened = await launchUrl(
+      Uri.parse('${KnuApi.baseUrl}/registration'),
+      mode: LaunchMode.externalApplication,
     );
-
-    if (go == true) {
-      await updateService.downloadAndInstall(
-        updateInfo.apkUrl,
-        updateInfo.version,
-        sha256Url: updateInfo.sha256Url,
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не вдалося відкрити сайт КНУ')),
       );
     }
   }
@@ -148,7 +108,7 @@ class _LoginScreenState extends State<LoginScreen> {
         actions: [
           IconButton(
             tooltip: 'Перевірити оновлення',
-            onPressed: _loading ? null : _checkUpdate,
+            onPressed: _loading ? null : () => showUpdateAction(context),
             icon: const Icon(Icons.system_update_alt),
           ),
         ],
@@ -248,8 +208,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ? Icons.visibility_outlined
                                 : Icons.visibility_off_outlined,
                           ),
-                          onPressed: () =>
-                              setState(() => _obscure = !_obscure),
+                          onPressed: () => setState(() => _obscure = !_obscure),
                         ),
                       ),
                       validator: (v) {
@@ -266,6 +225,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           ? null
                           : (v) => setState(() => _remember = v ?? true),
                       title: const Text("Запам'ятати мене"),
+                      subtitle: const Text(
+                        "Для автоматичного входу й оновлення віджетів",
+                      ),
                       controlAffinity: ListTileControlAffinity.leading,
                       contentPadding: EdgeInsets.zero,
                       dense: true,
@@ -285,19 +247,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           : const Text('Увійти'),
                     ),
                     const SizedBox(height: 12),
-                    TextButton.icon(
-                      onPressed: _loading ? null : _checkUpdate,
-                      icon: const Icon(Icons.system_update_alt, size: 18),
-                      label: const Text('Перевірити оновлення'),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Потрібен акаунт на asu.knu.edu.ua.\n'
-                      'Реєстрація: asu.knu.edu.ua/registration',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
+                    TextButton(
+                      onPressed: _loading ? null : _openRegistrationSite,
+                      child: const Text('Створити акаунт на сайті КНУ'),
                     ),
                   ],
                 ),

@@ -1,4 +1,4 @@
-/// Моделі даних розкладу КНУ (система МКР / ПС-Розклад).
+// Моделі даних розкладу КНУ (система МКР / ПС-Розклад).
 
 class Faculty {
   final int id;
@@ -8,10 +8,8 @@ class Faculty {
 
   Map<String, dynamic> toJson() => {'id': id, 'name': name};
 
-  factory Faculty.fromJson(Map<String, dynamic> j) => Faculty(
-        id: j['id'] as int,
-        name: j['name'] as String,
-      );
+  factory Faculty.fromJson(Map<String, dynamic> j) =>
+      Faculty(id: j['id'] as int, name: j['name'] as String);
 
   @override
   String toString() => name;
@@ -39,26 +37,25 @@ class Group {
   });
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'facultyId': facultyId,
-        'facultyName': facultyName,
-        'course': course,
-      };
+    'id': id,
+    'name': name,
+    'facultyId': facultyId,
+    'facultyName': facultyName,
+    'course': course,
+  };
 
   factory Group.fromJson(Map<String, dynamic> j) => Group(
-        id: j['id'] as int,
-        name: j['name'] as String,
-        facultyId: j['facultyId'] as int,
-        facultyName: j['facultyName'] as String,
-        course: j['course'] as int,
-      );
+    id: j['id'] as int,
+    name: j['name'] as String,
+    facultyId: j['facultyId'] as int,
+    facultyName: j['facultyName'] as String,
+    course: j['course'] as int,
+  );
 
   String get displayLabel => '$name · $facultyName · $course курс';
 
   @override
-  bool operator ==(Object other) =>
-      other is Group && other.id == id;
+  bool operator ==(Object other) => other is Group && other.id == id;
 
   @override
   int get hashCode => id.hashCode;
